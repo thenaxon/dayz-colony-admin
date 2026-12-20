@@ -143,6 +143,7 @@ The app stores names, player ids, times, positions, deaths and buildings of ever
 
 ## Known limits
 
+- Version 1.0.0: teleport, heal, kick, ban and messages to a single player have not been tried with a real player yet in this version. Please report problems as an issue.
 - Only what the DayZ server writes into its admin log appears in the logbook. Structures built before the installation have no builder name.
 - Tents and containers without a builder are mostly loot of the game and hidden by default.
 - A game update can break the script. The server then starts without it, and you need a new version of this project.
