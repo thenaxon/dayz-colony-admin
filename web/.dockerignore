@@ -1,0 +1,7 @@
+node_modules
+.git
+.scratch
+test
+npm-debug.log
+.env
+mock-bridge.mjs

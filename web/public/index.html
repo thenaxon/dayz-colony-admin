@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DayZ Admin</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="login-view" class="login-view">
+    <form id="login-form" class="login-card">
+      <div class="lang-switch" role="group" data-i18n-aria-label="language.label">
+        <button type="button" class="lang-btn" data-lang="en" data-i18n-title="language.en" data-i18n="language.enShort" aria-pressed="false">EN</button>
+        <button type="button" class="lang-btn" data-lang="de" data-i18n-title="language.de" data-i18n="language.deShort" aria-pressed="false">DE</button>
+      </div>
+      <h1 id="login-title">DayZ Admin</h1>
+      <p class="muted" data-i18n="login.subtitle">DayZ server administration</p>
+      <label for="login-password" data-i18n="login.password">Password</label>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit" data-i18n="login.submit">Log in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </div>
+
+  <div id="app-view" hidden>
+    <div id="map" data-i18n-aria-label="map.ariaLabel" aria-label="Map"></div>
+    <div id="map-notice" class="map-notice" role="status" hidden>
+      <span id="map-notice-text"></span>
+      <button id="map-notice-close" type="button" class="map-notice-close" data-i18n-aria-label="map.dismissHint" aria-label="Dismiss map hint">×</button>
+    </div>
+    <div id="banner" class="banner" role="status" hidden></div>
+    <div id="coords" class="coords" aria-live="off" data-i18n="map.coordsEmpty">x – / z –</div>
+    <div id="pick-hint" class="pick-hint" hidden>
+      <span id="pick-hint-text" data-i18n="map.pickHintDefault">Click the map to choose a position.</span>
+      <button id="pick-cancel" type="button" data-i18n="common.cancel">Cancel</button>
+    </div>
+
+    <aside id="sidebar" data-i18n-aria-label="sidebar.ariaLabel" aria-label="Players and actions">
+      <button id="sheet-toggle" class="sheet-toggle" type="button" aria-expanded="false" data-i18n="sidebar.title">Players and actions</button>
+      <div class="sidebar-content">
+        <div class="sidebar-head">
+          <div>
+            <h1 id="app-title">DayZ Admin</h1>
+            <p id="server-meta" class="muted server-meta" data-i18n="header.initial">Server time –:– · 0 / –</p>
+          </div>
+          <div class="head-actions">
+            <div class="lang-switch" role="group" data-i18n-aria-label="language.label">
+              <button type="button" class="lang-btn" data-lang="en" data-i18n-title="language.en" data-i18n="language.enShort" aria-pressed="false">EN</button>
+              <button type="button" class="lang-btn" data-lang="de" data-i18n-title="language.de" data-i18n="language.deShort" aria-pressed="false">DE</button>
+            </div>
+            <button id="logout-btn" type="button" data-i18n="header.logout">Log out</button>
+          </div>
+        </div>
+
+        <div class="tabs" role="tablist" data-i18n-aria-label="tabs.ariaLabel" aria-label="Section">
+          <button id="tab-live" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-live" data-i18n="tabs.live">Live</button>
+          <button id="tab-logbook" type="button" role="tab" aria-selected="false" aria-controls="panel-logbook" data-i18n="tabs.logbook">Logbook</button>
+          <button id="tab-builds" type="button" role="tab" aria-selected="false" aria-controls="panel-builds" data-i18n="tabs.builds">Buildings</button>
+        </div>
+
+        <div id="panel-live" class="tab-panel" role="tabpanel">
+        <section>
+          <h2 data-i18n="live.playersTitle">Players</h2>
+          <ul id="player-list" class="player-list"></ul>
+          <p id="no-players" class="muted" hidden data-i18n="live.noPlayers">No players online.</p>
+        </section>
+
+        <section id="empty-selection">
+          <h2 data-i18n="live.generalTitle">General</h2>
+          <div class="group">
+            <h3 data-i18n="live.spawnGroundTitle">Drop item at position</h3>
+            <div class="row">
+              <label><span data-i18n="coord.x">x</span> <input id="ground-x" type="number" step="1" data-i18n-placeholder="coord.x" placeholder="x"></label>
+              <label><span data-i18n="coord.z">z</span> <input id="ground-z" type="number" step="1" data-i18n-placeholder="coord.z" placeholder="z"></label>
+            </div>
+            <button id="ground-pick" type="button" data-i18n="live.pickOnMap">Choose on map</button>
+            <label for="ground-item" data-i18n="common.item">Item</label>
+            <div class="suggest-wrap">
+              <input id="ground-item" type="search" data-i18n-placeholder="common.search" placeholder="Search…" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ground-suggestions">
+              <ul id="ground-suggestions" class="suggestions" role="listbox" hidden></ul>
+            </div>
+            <label for="ground-count" data-i18n="common.count1to20">Count (1–20)</label>
+            <input id="ground-count" type="number" min="1" max="20" value="1">
+            <button id="ground-spawn" type="button" data-i18n="live.spawnItem">Drop item</button>
+          </div>
+          <div class="group">
+            <h3 data-i18n="live.sayAllTitle">Message to everyone</h3>
+            <label for="say-text" data-i18n="common.text">Text</label>
+            <textarea id="say-text" rows="2" maxlength="500"></textarea>
+            <button id="say-send" type="button" data-i18n="common.send">Send</button>
+          </div>
+        </section>
+
+        <section id="selected-panel" hidden>
+          <div class="selected-head">
+            <h2 id="selected-name"></h2>
+            <button id="deselect-btn" type="button" data-i18n="common.clearSelection">Clear selection</button>
+          </div>
+          <p id="selected-meta" class="muted"></p>
+
+          <div class="group">
+            <h3 data-i18n="live.teleportTitle">Teleport</h3>
+            <div class="row">
+              <label><span data-i18n="coord.x">x</span> <input id="tp-x" type="number" step="1"></label>
+              <label><span data-i18n="coord.z">z</span> <input id="tp-z" type="number" step="1"></label>
+            </div>
+            <button id="tp-pick" type="button" data-i18n="live.pickOnMap">Choose on map</button>
+            <label for="tp-player" data-i18n="live.toPlayer">To player</label>
+            <div class="row">
+              <select id="tp-player"></select>
+              <button id="tp-player-use" type="button" data-i18n="common.apply">Apply</button>
+            </div>
+            <label for="tp-place" data-i18n="live.toPlace">To place</label>
+            <div class="row">
+              <select id="tp-place"></select>
+              <button id="tp-place-use" type="button" data-i18n="common.apply">Apply</button>
+            </div>
+            <button id="tp-submit" type="button" class="primary" data-i18n="live.startTeleport">Start teleport</button>
+          </div>
+
+          <div class="group">
+            <h3 data-i18n="live.giveItemTitle">Give item</h3>
+            <label for="give-item" data-i18n="common.item">Item</label>
+            <div class="suggest-wrap">
+              <input id="give-item" type="search" data-i18n-placeholder="common.search" placeholder="Search…" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="give-suggestions">
+              <ul id="give-suggestions" class="suggestions" role="listbox" hidden></ul>
+            </div>
+            <label for="give-count" data-i18n="common.count1to20">Count (1–20)</label>
+            <input id="give-count" type="number" min="1" max="20" value="1">
+            <label for="give-mode" data-i18n="live.storageLabel">Placement</label>
+            <select id="give-mode">
+              <option value="near" data-i18n="live.modeNear">On ground beside</option>
+              <option value="inventory" data-i18n="live.modeInventory">Into inventory</option>
+            </select>
+            <button id="give-btn" type="button" data-i18n="live.giveItem">Give item</button>
+          </div>
+
+          <div class="group">
+            <h3 data-i18n="live.healthTitle">Health</h3>
+            <button id="heal-btn" type="button" data-i18n="live.heal">Heal</button>
+          </div>
+
+          <div class="group">
+            <h3 data-i18n="live.messageTitle">Message</h3>
+            <label for="notify-text" data-i18n="common.text">Text</label>
+            <textarea id="notify-text" rows="2" maxlength="500"></textarea>
+            <button id="notify-send" type="button" data-i18n="common.send">Send</button>
+          </div>
+
+          <div class="group">
+            <h3 data-i18n="live.kickBanTitle">Kick and ban</h3>
+            <div class="row">
+              <button id="kick-btn" type="button" data-i18n="live.kick">Kick</button>
+              <button id="ban-btn" type="button" class="warn" data-i18n="live.ban">Ban</button>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h2 data-i18n="live.logTitle">Log</h2>
+            <button id="log-refresh" type="button" data-i18n="common.refresh">Refresh</button>
+          </div>
+          <ul id="log-list" class="log-list"></ul>
+        </section>
+        </div>
+
+        <div id="panel-logbook" class="tab-panel" role="tabpanel" hidden>
+          <div class="section-head history-head">
+            <h2 data-i18n="tabs.logbook">Logbook</h2>
+            <button id="logbook-close" type="button" data-i18n="common.closeHistory">Close history</button>
+          </div>
+          <p id="logbook-notice" class="history-notice" role="status" hidden></p>
+          <div class="subnav" role="group" data-i18n-aria-label="logbook.viewAria" aria-label="Logbook view">
+            <button id="logbook-mode-events" class="subnav-btn active" type="button" data-i18n="logbook.events">Events</button>
+            <button id="logbook-mode-moves" class="subnav-btn" type="button" data-i18n="logbook.movements">Movements</button>
+          </div>
+
+          <div id="logbook-events-view">
+            <label for="logbook-search" data-i18n="logbook.searchPlayer">Search player</label>
+            <input id="logbook-search" type="search" data-i18n-placeholder="logbook.searchPlaceholder" placeholder="Search name…" autocomplete="off">
+            <ul id="logbook-players" class="log-player-list"></ul>
+
+            <div id="logbook-selected" class="selected-block" hidden>
+              <div class="selected-head">
+                <h2 id="logbook-selected-name"></h2>
+                <button id="logbook-selected-clear" type="button" data-i18n="common.clearSelection">Clear selection</button>
+              </div>
+              <div id="logbook-sessions" class="session-list"></div>
+            </div>
+
+            <div id="logbook-filters" class="filter-box chips" data-i18n-aria-label="logbook.filterAria" aria-label="Filter event types">
+              <span class="filter-title" data-i18n="logbook.events">Events</span>
+              <label class="check-label"><input type="checkbox" value="connections" checked> <span data-i18n="logbook.category.connections">Connections</span></label>
+              <label class="check-label"><input type="checkbox" value="combat" checked> <span data-i18n="logbook.category.combat">Combat</span></label>
+              <label class="check-label"><input type="checkbox" value="deaths" checked> <span data-i18n="logbook.category.deaths">Deaths</span></label>
+              <label class="check-label"><input type="checkbox" value="building" checked> <span data-i18n="logbook.category.building">Building</span></label>
+              <label class="check-label"><input type="checkbox" value="other" checked> <span data-i18n="logbook.category.other">Other</span></label>
+            </div>
+            <ul id="logbook-events" class="event-list"></ul>
+            <p id="logbook-events-empty" class="muted small" hidden></p>
+            <button id="logbook-more" type="button" class="more-btn" hidden data-i18n="logbook.loadMore">Load more</button>
+          </div>
+
+          <div id="logbook-moves-view" hidden>
+            <div class="quick-ranges" role="group" data-i18n-aria-label="logbook.quickRangeAria" aria-label="Quick time range">
+              <button type="button" data-quick-range="hour" data-i18n="logbook.range.hour">Last hour</button>
+              <button type="button" data-quick-range="today" data-i18n="logbook.range.today">Today</button>
+              <button type="button" data-quick-range="yesterday" data-i18n="logbook.range.yesterday">Yesterday</button>
+              <button type="button" data-quick-range="day24" data-i18n="logbook.range.day24">Last 24 hours</button>
+            </div>
+            <div class="row date-row">
+              <label><span data-i18n="logbook.from">from</span> <input id="moves-from" type="datetime-local" step="60"></label>
+              <label><span data-i18n="logbook.to">to</span> <input id="moves-to" type="datetime-local" step="60"></label>
+            </div>
+            <button id="moves-apply" type="button" data-i18n="logbook.applyRange">Apply range</button>
+            <div class="group">
+              <h3 data-i18n="logbook.players">Players</h3>
+              <div id="moves-players" class="move-player-list"></div>
+            </div>
+            <p id="moves-info" class="muted small"></p>
+            <div id="moves-sessions" class="session-list"></div>
+          </div>
+        </div>
+
+        <div id="panel-builds" class="tab-panel" role="tabpanel" hidden>
+          <div class="section-head history-head">
+            <h2 data-i18n="tabs.builds">Buildings</h2>
+            <button id="builds-close" type="button" data-i18n="common.closeHistory">Close history</button>
+          </div>
+          <p id="builds-notice" class="history-notice" role="status" hidden></p>
+          <p id="builds-info" class="muted small"></p>
+          <div class="filter-box">
+            <label class="check-label"><input id="builds-layer-toggle" type="checkbox" checked> <span data-i18n="builds.showOnMap">Show buildings on map</span></label>
+            <label class="check-label"><input id="builds-gone-toggle" type="checkbox"> <span data-i18n="builds.showGone">Show vanished buildings</span></label>
+            <label class="check-label"><input id="builds-loot-toggle" type="checkbox"> <span data-i18n="builds.showLoot">Show unnamed tents and containers (mostly loot)</span></label>
+          </div>
+          <div class="row">
+            <label><span data-i18n="builds.owner">Player</span>
+              <select id="builds-owner-filter"></select>
+            </label>
+            <label><span data-i18n="builds.type">Type</span>
+              <select id="builds-type-filter"></select>
+            </label>
+          </div>
+          <ul id="builds-list" class="build-list"></ul>
+          <p id="builds-empty" class="muted small" hidden></p>
+        </div>
+      </div>
+    </aside>
+
+    <div id="history-timeline" class="timeline" hidden>
+      <div class="timeline-row">
+        <span id="timeline-time" class="timeline-time" data-i18n="time.dash">–</span>
+        <button id="timeline-play" type="button" data-i18n="logbook.play">Play</button>
+        <label class="speed-label"><span class="speed-text" data-i18n="logbook.speed">Speed</span>
+          <select id="timeline-speed" data-i18n-aria-label="logbook.speed" aria-label="Speed">
+            <option value="10" data-i18n="speed.10">10×</option>
+            <option value="60" selected data-i18n="speed.60">60×</option>
+            <option value="300" data-i18n="speed.300">300×</option>
+            <option value="1800" data-i18n="speed.1800">1800×</option>
+          </select>
+        </label>
+        <button id="history-close" type="button" data-i18n-aria-label="common.closeHistory" data-i18n-title="common.closeHistory" aria-label="Close history" title="Close history" data-i18n="common.close">Close</button>
+      </div>
+      <input id="timeline-slider" type="range" min="0" max="1" step="1" value="0" data-i18n-aria-label="logbook.timelineAria" aria-label="Time in history">
+    </div>
+  </div>
+
+  <dialog id="confirm-dialog">
+    <form id="confirm-form">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <div id="confirm-fields" class="confirm-fields"></div>
+      <div class="dialog-actions">
+        <button id="confirm-cancel" type="button" data-i18n="common.cancel">Cancel</button>
+        <button id="confirm-ok" type="submit" class="warn" data-i18n="common.confirm">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

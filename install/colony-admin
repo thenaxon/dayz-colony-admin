@@ -1,0 +1,656 @@
+#!/bin/bash
+# Administration command line tool for dayz-colony-admin.
+set -euo pipefail
+
+ROOT="${COLONY_ROOT:-}"
+ROOT="${ROOT%/}"
+export COLONY_ROOT="$ROOT"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_DIR="${ROOT}/etc/dayz-colony-admin"
+CONFIG_FILE="${CONFIG_DIR}/config.env"
+LIB_DIR="${ROOT}/usr/local/lib/dayz-colony-admin"
+MAP_DIR_DEFAULT="${ROOT}/var/lib/dayz-colony-admin/map"
+
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+require_root() {
+  if [[ "$(id -u)" -ne 0 ]]; then
+    die "this command must be run as root"
+  fi
+}
+
+if [[ -r "$LIB_DIR/lib.sh" ]]; then
+  # shellcheck source=lib.sh
+  source "$LIB_DIR/lib.sh"
+elif [[ -r "$SCRIPT_DIR/lib.sh" ]]; then
+  # shellcheck source=lib.sh
+  source "$SCRIPT_DIR/lib.sh"
+else
+  die "lib.sh is missing; run install.sh first"
+fi
+
+cfg() {
+  config_get "$CONFIG_FILE" "$1" || true
+}
+
+service_state() {
+  local unit="$1" state
+  if [[ -z "$unit" ]]; then
+    printf 'not configured'
+    return
+  fi
+  state="$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)"
+  if [[ -z "$state" ]]; then
+    state="$(systemctl show -p SubState --value "$unit" 2>/dev/null || true)"
+  fi
+  if [[ -z "$state" ]]; then
+    state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+  fi
+  if [[ "$state" == "running" ]]; then
+    state="active"
+  fi
+  printf '%s' "${state:-unknown}"
+}
+
+run_as_dayz() {
+  local current dayz_uid
+  if [[ -z "${DAYZ_USER:-}" ]]; then
+    "$@"
+    return
+  fi
+  current="$(id -u 2>/dev/null || true)"
+  dayz_uid="$(id -u "$DAYZ_USER" 2>/dev/null || true)"
+  if [[ -n "$dayz_uid" && "$current" == "$dayz_uid" ]]; then
+    "$@"
+    return
+  fi
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "$DAYZ_USER" -- "$@"
+      return
+    fi
+    if command -v su >/dev/null 2>&1; then
+      local quoted=""
+      printf -v quoted '%q ' "$@"
+      su -s /bin/sh "$DAYZ_USER" -c "$quoted"
+      return
+    fi
+    "$@"
+    return
+  fi
+  if command -v runuser >/dev/null 2>&1 && runuser -u "$DAYZ_USER" -- "$@" 2>/dev/null; then
+    return
+  fi
+  if command -v su >/dev/null 2>&1; then
+    local quoted=""
+    printf -v quoted '%q ' "$@"
+    su -s /bin/sh "$DAYZ_USER" -c "$quoted"
+    return
+  fi
+  "$@"
+}
+
+confirm() {
+  local prompt="$1" answer
+  if [[ "${ASSUME_YES:-0}" -eq 1 ]]; then
+    return 0
+  fi
+  read -r -p "$prompt [y/N] " answer || true
+  [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+usage() {
+  cat <<'EOF'
+Usage: colony-admin <command> [options]
+
+Commands:
+  status
+  enable [--restart] [--yes]
+  disable [--restart] [--yes]
+  build-map [--yes] [--size N]
+  render-map DUMP_DIR [--size N]
+  password
+  version
+  prestart
+EOF
+}
+
+cmd_status() {
+  local profiles_dir colony_dir state_file world map_dir map_image
+  local dayz_service dayz_state
+  local script_state attempt age now wait_seconds
+  local service_state_value host port health
+  local server_cfg mission_dir template mission_name mission_line=""
+  local image_file
+  local -a images=()
+
+  require_root
+  profiles_dir="$(cfg PROFILES_DIR)"
+  colony_dir="$profiles_dir/colony"
+  state_file="$colony_dir/state.json"
+  map_dir="$(cfg MAP_DIR)"
+  map_dir="${map_dir:-$MAP_DIR_DEFAULT}"
+  dayz_service="$(cfg DAYZ_SERVICE)"
+  if [[ -n "$dayz_service" && "$dayz_service" != *.service ]]; then
+    dayz_service="${dayz_service}.service"
+  fi
+  wait_seconds="$(cfg START_WAIT_SECONDS)"
+  wait_seconds="${wait_seconds:-360}"
+
+  if [[ -e "$colony_dir/disabled" ]]; then
+    script_state="disabled"
+  elif [[ -e "$colony_dir/started.txt" ]]; then
+    script_state="active"
+  elif [[ -e "$colony_dir/attempt" ]]; then
+    now="$(date +%s)"
+    attempt="$colony_dir/attempt"
+    age=$((now - $(stat -c %Y "$attempt" 2>/dev/null || echo "$now")))
+    service_state_value="$(service_state "$dayz_service")"
+    if [[ "$service_state_value" == "active" || "$service_state_value" == "running" ]] \
+      && (( age >= wait_seconds )); then
+      script_state="failed"
+    else
+      script_state="starting"
+    fi
+  else
+    script_state="waiting for restart"
+  fi
+
+  world=""
+  if [[ -r "$state_file" ]]; then
+    world="$(python3 -I - "$state_file" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh)
+    print(data.get("world", ""))
+except Exception:
+    print("")
+PY
+)"
+  fi
+
+  if [[ -n "$world" ]]; then
+    if [[ -f "$map_dir/$world.webp" ]]; then
+      map_image="yes"
+    else
+      map_image="no"
+    fi
+  else
+    if [[ -d "$map_dir" ]]; then
+      shopt -s nullglob
+      for image_file in "$map_dir"/*.webp; do
+        images+=("$(basename "$image_file")")
+      done
+      shopt -u nullglob
+    fi
+    if [[ "${#images[@]}" -gt 0 ]]; then
+      map_image="unknown (existing images: ${images[*]})"
+    else
+      map_image="unknown (no images)"
+    fi
+  fi
+
+  server_cfg="$(cfg SERVER_CFG)"
+  mission_dir="$(cfg MISSION_DIR)"
+  if [[ -n "$server_cfg" && -r "$server_cfg" && -n "$mission_dir" ]] \
+    && declare -F server_cfg_get >/dev/null 2>&1; then
+    template="$(server_cfg_get "$server_cfg" template || true)"
+    mission_name="$(basename "${mission_dir%/}")"
+    if [[ -n "$template" && -n "$mission_name" && "$template" != "$mission_name" ]]; then
+      mission_line="Mission mismatch: server template '$template' does not match MISSION_DIR '$mission_name'; set MISSION_DIR in config.env, restart the bridge and the server."
+    fi
+  fi
+
+  host="$(cfg BRIDGE_HOST)"
+  host="${host:-127.0.0.1}"
+  port="$(cfg BRIDGE_PORT)"
+  port="${port:-8799}"
+  local url_host="$host"
+  if [[ "$host" == "0.0.0.0" ]]; then
+    url_host="127.0.0.1"
+  elif [[ "$host" == "::" ]]; then
+    url_host="[::1]"
+  elif [[ "$host" == *:* ]]; then
+    url_host="[$host]"
+  fi
+  health="$(python3 -I - "http://${url_host}:${port}/health" <<'PY' 2>/dev/null || true
+import sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
+        print("ok" if response.status == 200 else "unreachable")
+except Exception:
+    print("unreachable")
+PY
+)"
+  health="${health:-unreachable}"
+
+  dayz_state="$(service_state "$dayz_service")"
+  echo "DayZ service: $dayz_state"
+  echo "Bridge service: $(service_state "dayz-colony-admin-bridge.service")"
+  if [[ -f "${ROOT}/etc/systemd/system/dayz-colony-admin-web.service" ]]; then
+    echo "Web service: $(service_state "dayz-colony-admin-web.service")"
+  else
+    echo "Web service: not installed"
+  fi
+  if [[ -f "${ROOT}/etc/systemd/system/dayz-colony-admin-watchdog.timer" ]]; then
+    echo "Watchdog timer: $(service_state "dayz-colony-admin-watchdog.timer")"
+  else
+    echo "Watchdog timer: not installed"
+  fi
+  echo "Script: $script_state"
+  echo "World: ${world:-unknown}"
+  echo "Map image: $map_image"
+  if [[ -n "$mission_line" ]]; then
+    echo "$mission_line"
+  fi
+  echo "Bridge health: $health"
+}
+restart_dayz_if_requested() {
+  local service="$1"
+  if [[ -z "$service" ]]; then
+    echo "DAYZ_SERVICE is empty; restart the DayZ server manually."
+    return 0
+  fi
+  if [[ "$service" != *.service ]]; then
+    service="${service}.service"
+  fi
+  if ! confirm "Restart $service now?"; then
+    echo "Not restarted."
+    return 0
+  fi
+  systemctl restart "$service"
+  echo "Restarted $service."
+}
+
+cmd_enable() {
+  local profiles_dir colony_dir service
+  ASSUME_YES=0
+  local do_restart=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --restart) do_restart=1 ;;
+      --yes) ASSUME_YES=1 ;;
+      *) die "unknown option for enable: $1" ;;
+    esac
+    shift
+  done
+  require_root
+  profiles_dir="$(cfg PROFILES_DIR)"
+  DAYZ_USER="$(cfg DAYZ_USER)"
+  [[ -n "$profiles_dir" ]] || die "PROFILES_DIR is missing in $CONFIG_FILE"
+  [[ -n "$DAYZ_USER" ]] || die "DAYZ_USER is missing in $CONFIG_FILE"
+  colony_dir="$profiles_dir/colony"
+  run_as_dayz mkdir -p "$colony_dir"
+  run_as_dayz rm -f -- "$colony_dir/disabled" "$colony_dir/attempt"
+  echo "Admin script enabled. Restart the DayZ server to apply it."
+  if [[ "$do_restart" -eq 1 ]]; then
+    service="$(cfg DAYZ_SERVICE)"
+    restart_dayz_if_requested "$service"
+  fi
+}
+
+cmd_disable() {
+  local profiles_dir colony_dir service
+  ASSUME_YES=0
+  local do_restart=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --restart) do_restart=1 ;;
+      --yes) ASSUME_YES=1 ;;
+      *) die "unknown option for disable: $1" ;;
+    esac
+    shift
+  done
+  require_root
+  profiles_dir="$(cfg PROFILES_DIR)"
+  DAYZ_USER="$(cfg DAYZ_USER)"
+  [[ -n "$profiles_dir" ]] || die "PROFILES_DIR is missing in $CONFIG_FILE"
+  [[ -n "$DAYZ_USER" ]] || die "DAYZ_USER is missing in $CONFIG_FILE"
+  colony_dir="$profiles_dir/colony"
+  run_as_dayz mkdir -p "$colony_dir"
+  run_as_dayz bash -c 'date -Is > "$1" 2>/dev/null || touch "$1"' _ "$colony_dir/disabled"
+  echo "Admin script disabled. It leaves the mission at the next server restart."
+  if [[ "$do_restart" -eq 1 ]]; then
+    service="$(cfg DAYZ_SERVICE)"
+    restart_dayz_if_requested "$service"
+  fi
+}
+delete_dump_dir() {
+  local dump_dir="$1"
+  if [[ -z "$dump_dir" || "$dump_dir" == "/" ]]; then
+    return 0
+  fi
+  if [[ -d "$dump_dir" ]]; then
+    find "$dump_dir" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null || true
+    rmdir "$dump_dir" 2>/dev/null || true
+  fi
+}
+
+cmd_build_map() {
+  ASSUME_YES=0
+  local size=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --yes) ASSUME_YES=1 ;;
+      --size)
+        shift
+        [[ $# -gt 0 ]] || die "--size needs a value"
+        size="$1"
+        ;;
+      *) die "unknown option for build-map: $1" ;;
+    esac
+    shift
+  done
+  if [[ -n "$size" ]] && ! [[ "$size" =~ ^[0-9]+$ && "$size" -gt 0 ]]; then
+    die "--size must be a positive integer"
+  fi
+
+  if ! python3 -I -c 'import numpy, PIL' >/dev/null 2>&1; then
+    die "numpy and Pillow are required for map rendering; install python3-numpy python3-pil (or pip install numpy pillow)"
+  fi
+
+  local profiles_dir mission_dir map_dir service colony_dir
+  local mapdump_file dump_dir
+  local timeout sleep_interval start now elapsed rows remaining sleep_for last line
+  local inactive_limit inactive_since service_current
+  local render_args=()
+
+  profiles_dir="$(cfg PROFILES_DIR)"
+  mission_dir="$(cfg MISSION_DIR)"
+  map_dir="$(cfg MAP_DIR)"
+  map_dir="${map_dir:-$MAP_DIR_DEFAULT}"
+  service="$(cfg DAYZ_SERVICE)"
+  if [[ -n "$service" && "$service" != *.service ]]; then
+    service="${service}.service"
+  fi
+  DAYZ_USER="$(cfg DAYZ_USER)"
+  [[ -n "$profiles_dir" ]] || die "PROFILES_DIR is missing in $CONFIG_FILE"
+  [[ -n "$mission_dir" ]] || die "MISSION_DIR is missing in $CONFIG_FILE"
+
+  if [[ -z "$service" ]]; then
+    cat <<EOF
+DAYZ_SERVICE is empty; build the map manually:
+  1. touch "$profiles_dir/colony/mapdump"
+  2. restart your DayZ server
+  3. wait for "$profiles_dir/mapdump/done.txt"
+  4. run: colony-admin render-map "$profiles_dir/mapdump"
+  5. remove "$profiles_dir/colony/mapdump" and restart the DayZ server normally
+EOF
+    return 0
+  fi
+
+  require_root
+  [[ -n "$DAYZ_USER" ]] || die "DAYZ_USER is missing in $CONFIG_FILE"
+  echo "Warning: building the map restarts the DayZ server twice and disconnects all players."
+  if ! confirm "Build the map now?"; then
+    echo "Cancelled."
+    return 0
+  fi
+
+  colony_dir="$profiles_dir/colony"
+  run_as_dayz mkdir -p "$colony_dir"
+  mapdump_file="$colony_dir/mapdump"
+  dump_dir="$profiles_dir/mapdump"
+  run_as_dayz bash -c ': > "$1"' _ "$mapdump_file"
+  NEEDS_CLEANUP=1
+  SERVICE="$service"
+
+  on_exit() {
+    local status=$?
+    trap - EXIT INT TERM
+    if [[ "${NEEDS_CLEANUP:-0}" -eq 1 ]]; then
+      run_as_dayz rm -f -- "$mapdump_file" 2>/dev/null || true
+      systemctl restart "$SERVICE" >/dev/null 2>&1 || true
+      echo "Map dump mode stopped; restarted the DayZ server normally."
+      NEEDS_CLEANUP=0
+    fi
+    exit "$status"
+  }
+  trap on_exit EXIT
+  trap 'exit 130' INT TERM
+
+  if ! systemctl restart "$service"; then
+    die "could not restart $service"
+  fi
+
+  if [[ ! -f "$mission_dir/init.c" ]] || ! grep -q 'MapDumpMission' "$mission_dir/init.c" 2>/dev/null; then
+    echo "Error: init.c does not contain MapDumpMission after restart; the map dump script was not applied." >&2
+    exit 1
+  fi
+
+  timeout="${COLONY_MAP_TIMEOUT_SECONDS:-${COLONY_MAP_TIMEOUT:-1200}}"
+  if ! [[ "$timeout" =~ ^[0-9]+$ ]]; then
+    timeout=1200
+  fi
+  sleep_interval="${COLONY_MAP_POLL_SECONDS:-5}"
+  if ! [[ "$sleep_interval" =~ ^[0-9]+$ && "$sleep_interval" -gt 0 ]]; then
+    sleep_interval=5
+  fi
+  inactive_limit="${COLONY_MAP_INACTIVE_SECONDS:-60}"
+  if ! [[ "$inactive_limit" =~ ^[0-9]+$ ]]; then
+    inactive_limit=60
+  fi
+
+  start="$(date +%s)"
+  inactive_since=0
+  last=""
+  while [[ ! -f "$dump_dir/done.txt" ]]; do
+    now="$(date +%s)"
+    elapsed=$((now - start))
+    if (( elapsed >= timeout )); then
+      echo "Error: map dump timed out after ${timeout}s." >&2
+      exit 1
+    fi
+    service_current="$(service_state "$service")"
+    if [[ "$service_current" != "active" && "$service_current" != "running" ]]; then
+      if (( inactive_since == 0 )); then
+        inactive_since="$now"
+      fi
+      if (( now - inactive_since > inactive_limit )); then
+        echo "Error: DayZ service $service was not active for more than ${inactive_limit}s." >&2
+        exit 1
+      fi
+    else
+      inactive_since=0
+    fi
+    rows=0
+    if [[ -d "$dump_dir" ]]; then
+      rows="$(find "$dump_dir" -maxdepth 1 -name 'surface_*.txt' 2>/dev/null | wc -l | tr -d ' ')"
+    fi
+    line="Map dump progress: ${rows} surface rows written (${elapsed}s elapsed)"
+    if [[ "$line" != "$last" ]]; then
+      echo "$line"
+      last="$line"
+    fi
+    remaining=$((timeout - elapsed))
+    if (( remaining <= 0 )); then
+      sleep_for=1
+    elif (( remaining < sleep_interval )); then
+      sleep_for="$remaining"
+    else
+      sleep_for="$sleep_interval"
+    fi
+    sleep "$sleep_for"
+  done
+
+  run_as_dayz rm -f -- "$mapdump_file" 2>/dev/null || true
+  NEEDS_CLEANUP=0
+  if ! systemctl restart "$service"; then
+    echo "Warning: could not restart $service normally." >&2
+  fi
+
+  run_as_dayz mkdir -p "$map_dir"
+  render_args=("$dump_dir" "--out-dir" "$map_dir" "--mapgrouppos" "$mission_dir/mapgrouppos.xml")
+  if [[ -n "$size" ]]; then
+    render_args+=("--size" "$size")
+  fi
+  if ! run_as_dayz python3 -I "$LIB_DIR/render_map.py" "${render_args[@]}"; then
+    echo "Error: map rendering failed; the dump was kept at $dump_dir." >&2
+    exit 1
+  fi
+  delete_dump_dir "$dump_dir"
+  echo "Map build complete."
+}
+cmd_render_map() {
+  local dump_dir="" size=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --size)
+        shift
+        [[ $# -gt 0 ]] || die "--size needs a value"
+        size="$1"
+        ;;
+      -*) die "unknown option for render-map: $1" ;;
+      *)
+        if [[ -z "$dump_dir" ]]; then
+          dump_dir="$1"
+        else
+          die "render-map takes one dump directory"
+        fi
+        ;;
+    esac
+    shift
+  done
+  [[ -n "$dump_dir" ]] || die "render-map needs a dump directory"
+  if [[ -n "$size" ]] && ! [[ "$size" =~ ^[0-9]+$ && "$size" -gt 0 ]]; then
+    die "--size must be a positive integer"
+  fi
+  if ! python3 -I -c 'import numpy, PIL' >/dev/null 2>&1; then
+    die "numpy and Pillow are required for map rendering; install python3-numpy python3-pil (or pip install numpy pillow)"
+  fi
+  local map_dir mission_dir render_args=()
+  map_dir="$(cfg MAP_DIR)"
+  map_dir="${map_dir:-$MAP_DIR_DEFAULT}"
+  mission_dir="$(cfg MISSION_DIR)"
+  DAYZ_USER="$(cfg DAYZ_USER)"
+  if [[ -n "$DAYZ_USER" ]]; then
+    run_as_dayz mkdir -p "$map_dir"
+  else
+    mkdir -p "$map_dir"
+  fi
+  render_args=("$dump_dir" "--out-dir" "$map_dir" "--mapgrouppos" "$mission_dir/mapgrouppos.xml")
+  if [[ -n "$size" ]]; then
+    render_args+=("--size" "$size")
+  fi
+  run_as_dayz python3 -I "$LIB_DIR/render_map.py" "${render_args[@]}"
+}
+
+cmd_password() {
+  require_root
+  local web_script="$LIB_DIR/web/tools/hash-password.mjs"
+  local secrets_file="$CONFIG_DIR/web-secrets.env"
+  local token_file pw1 pw2 hash_out hash secret token tmp_file line
+  [[ -f "$web_script" ]] || die "the web interface is not installed; run install.sh --with-web first"
+  command -v node >/dev/null 2>&1 || die "node is required to set the web password"
+
+  while true; do
+    if ! IFS= read -rs -p "New web admin password: " pw1; then
+      echo
+      die "no password read"
+    fi
+    echo >&2
+    if ! IFS= read -rs -p "Repeat web admin password: " pw2; then
+      echo
+      die "no password read"
+    fi
+    echo >&2
+    if [[ -z "$pw1" ]]; then
+      echo "Password must not be empty." >&2
+      continue
+    fi
+    if [[ "$pw1" != "$pw2" ]]; then
+      echo "Passwords do not match." >&2
+      continue
+    fi
+    break
+  done
+
+  hash_out="$(printf '%s\n' "$pw1" | node "$web_script" --env)" || die "password hashing failed"
+  hash=""
+  secret=""
+  while IFS= read -r line; do
+    case "$line" in
+      ADMIN_PASSWORD_HASH=*) hash="${line#ADMIN_PASSWORD_HASH=}" ;;
+      SESSION_SECRET=*) secret="${line#SESSION_SECRET=}" ;;
+    esac
+  done <<< "$hash_out"
+  [[ -n "$hash" && -n "$secret" ]] || die "password hashing returned no values"
+
+  token=""
+  if [[ -r "$secrets_file" ]]; then
+    token="$(config_get "$secrets_file" BRIDGE_TOKEN || true)"
+  fi
+  if [[ -z "$token" ]]; then
+    token_file="$(cfg BRIDGE_TOKEN_FILE)"
+    token_file="${token_file:-$CONFIG_DIR/bridge-token}"
+    if [[ -r "$token_file" ]]; then
+      token="$(tr -d '\r\n' < "$token_file")"
+    fi
+  fi
+  [[ -n "$token" ]] || die "bridge token is missing; run install.sh first"
+
+  mkdir -p "$CONFIG_DIR"
+  tmp_file="$(mktemp "${CONFIG_DIR}/.web-secrets.XXXXXX")"
+  {
+    printf 'ADMIN_PASSWORD_HASH=%s\n' "$hash"
+    printf 'SESSION_SECRET=%s\n' "$secret"
+    printf 'BRIDGE_TOKEN=%s\n' "$token"
+  } > "$tmp_file"
+  chmod 600 "$tmp_file"
+  chown root:root "$tmp_file" 2>/dev/null || true
+  mv -f "$tmp_file" "$secrets_file"
+  echo "Web password updated."
+  local web_state
+  web_state="$(service_state "dayz-colony-admin-web.service")"
+  if [[ "$web_state" == "active" || "$web_state" == "running" ]]; then
+    systemctl restart dayz-colony-admin-web.service
+    echo "Restarted dayz-colony-admin-web.service."
+  else
+    echo "Web service is not active; the new password will be used on its next start."
+  fi
+}
+
+cmd_prestart() {
+  require_root
+  local dayz_user
+  dayz_user="$(cfg DAYZ_USER)"
+  [[ -n "$dayz_user" ]] || die "DAYZ_USER is missing in $CONFIG_FILE"
+  DAYZ_USER="$dayz_user"
+  [[ -f "$LIB_DIR/prestart.sh" ]] || die "prestart.sh is not installed at $LIB_DIR"
+  run_as_dayz "$LIB_DIR/prestart.sh"
+}
+
+cmd_version() {
+  if [[ -r "$LIB_DIR/VERSION" ]]; then
+    cat "$LIB_DIR/VERSION"
+  else
+    echo "unknown"
+  fi
+}
+
+main() {
+  if [[ $# -lt 1 ]]; then
+    usage >&2
+    exit 1
+  fi
+  local command="$1"
+  shift
+  case "$command" in
+    status) cmd_status "$@" ;;
+    enable) cmd_enable "$@" ;;
+    disable) cmd_disable "$@" ;;
+    build-map) cmd_build_map "$@" ;;
+    render-map) cmd_render_map "$@" ;;
+    password) cmd_password "$@" ;;
+    version) cmd_version "$@" ;;
+    prestart) cmd_prestart "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "unknown command: $command" ;;
+  esac
+}
+
+main "$@"

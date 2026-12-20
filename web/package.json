@@ -1,0 +1,19 @@
+{
+  "name": "dayz-colony-admin",
+  "version": "1.0.0",
+  "description": "DayZ Admin Web",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.10",
+    "leaflet": "^1.9.4"
+  },
+  "private": true
+}

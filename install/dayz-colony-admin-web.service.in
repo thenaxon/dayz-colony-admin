@@ -1,0 +1,32 @@
+[Unit]
+Description=DayZ Colony Admin Web
+After=network-online.target dayz-colony-admin-bridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=@LIB_DIR@/web
+EnvironmentFile=@CONFIG_DIR@/config.env
+EnvironmentFile=@CONFIG_DIR@/web-secrets.env
+ExecStart=@NODE@ @LIB_DIR@/web/server.js
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

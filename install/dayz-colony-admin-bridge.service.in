@@ -1,0 +1,27 @@
+[Unit]
+Description=DayZ Colony Admin Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@DAYZ_USER@
+Group=@DAYZ_GROUP@
+EnvironmentFile=@CONFIG_DIR@/config.env
+ExecStart=@PYTHON@ -I @LIB_DIR@/bridge.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=@STATE_DIR@ @PROFILES_DIR@
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

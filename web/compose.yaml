@@ -1,0 +1,17 @@
+# DayZ Colony Admin web interface.
+# Copy .env.example to .env in this directory and keep it private (chmod 600 .env).
+# Host networking is used on Linux so the web container can reach the local bridge at 127.0.0.1.
+services:
+  dayz-colony-admin:
+    build: .
+    image: dayz-colony-admin
+    container_name: dayz-colony-admin
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - path: .env
+        format: raw
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
